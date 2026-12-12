@@ -1,6 +1,14 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+- Fixed ``import brotlicffi`` on PyPy for Windows when brotlicffi is built with
+  setuptools 84.2.0 or later, which includes the 1.2.1.0 PyPy wheels for
+  Windows. The extension module was named ``_brotlicffi.pyd`` instead of
+  carrying PyPy's ABI tag, and PyPy before 8.1 does not import that name.
+
 1.2.1.0 (2026-10-21)
 --------------------
 
