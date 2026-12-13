@@ -102,7 +102,7 @@ jobs:
           CIBW_BEFORE_BUILD_LINUX: yum install -y libffi-devel
       - uses: actions/upload-artifact@v4
         with:
-          name: wheels-${{ matrix.os }}-${{ matrix.wheel-tag }}
+          name: wheels-${{ matrix.os }}-all
           path: ./wheelhouse/*.whl
 
   publish:
