@@ -7,7 +7,6 @@ Python bindings under an MIT license.
 import queue
 import random
 import threading
-import time
 
 import brotlicffi
 
@@ -44,34 +43,56 @@ def make_compress_input(size):
     return b"".join(out)
 
 
-def _thread_compress(original, compressor, barrier, results):
-    barrier.wait()
-    compressed = compressor.process(original)
+class PausingInput(bytes):
+    """ Input that pauses the thread that takes its length
+
+    Compressor.process() and Decompressor.process() take the length of
+    their input while they hold the lock of the instance. A thread that
+    calls them with a PausingInput stops there: it sets paused, then waits
+    until resume is set. Until then, other threads can call the instance
+    while that call is in progress.
+    """
+
+    def __new__(cls, data):
+        self = super().__new__(cls, data)
+        self.paused = threading.Event()
+        self.resume = threading.Event()
+        return self
+
+    def __len__(self):
+        self.paused.set()
+        self.resume.wait()
+        return super().__len__()
+
+
+def _thread_compress(original, compressor, results):
+    try:
+        compressed = compressor.process(original)
+    finally:
+        # Don't keep the other threads waiting if process() didn't pause
+        original.paused.set()
     compressed += compressor.finish()
     results.put(1)
 
 
-def _thread_concurrent_process_compress(compressor, barrier, results):
-    barrier.wait()
-    time.sleep(.01)
+def _thread_concurrent_process_compress(compressor, paused, results):
+    paused.wait()
     try:
         _ = compressor.process(b"whatever")
     except brotlicffi.error:
         results.put(2)
 
 
-def _thread_concurrent_flush_compress(compressor, barrier, results):
-    barrier.wait()
-    time.sleep(.01)
+def _thread_concurrent_flush_compress(compressor, paused, results):
+    paused.wait()
     try:
         _ = compressor.flush()
     except brotlicffi.error:
         results.put(3)
 
 
-def _thread_concurrent_finish_compress(compressor, barrier, results):
-    barrier.wait()
-    time.sleep(.01)
+def _thread_concurrent_finish_compress(compressor, paused, results):
+    paused.wait()
     try:
         _ = compressor.finish()
     except brotlicffi.error:
@@ -79,81 +100,73 @@ def _thread_concurrent_finish_compress(compressor, barrier, results):
 
 
 def test_compress_concurrency():
-    original = make_compress_input(2 * 1024 * 1024)
+    original = PausingInput(make_compress_input(64 * 1024))
     compressor = brotlicffi.Compressor(quality=9)
     results = queue.Queue()
-    barrier = threading.Barrier(4)
     threads = []
     threads.append(
         threading.Thread(
             target=_thread_compress,
-            args=(original, compressor, barrier, results)
+            args=(original, compressor, results)
         )
     )
     threads.append(
         threading.Thread(
             target=_thread_concurrent_process_compress,
-            args=(compressor, barrier, results)
+            args=(compressor, original.paused, results)
         )
     )
     threads.append(
         threading.Thread(
             target=_thread_concurrent_flush_compress,
-            args=(compressor, barrier, results)
+            args=(compressor, original.paused, results)
         )
     )
     threads.append(
         threading.Thread(
             target=_thread_concurrent_finish_compress,
-            args=(compressor, barrier, results)
+            args=(compressor, original.paused, results)
         )
     )
     for thread in threads:
         thread.start()
-    for thread in threads:
+    # The first thread stays inside compressor.process() until the others
+    # have made their calls.
+    for thread in threads[1:]:
         thread.join()
+    original.resume.set()
+    threads[0].join()
     assert sorted(list(results.queue)) == [1, 2, 3, 4]
 
 
-def make_decompress_input(size):
-    compressor = brotlicffi.Compressor(quality=1)
-    prologue = compressor.process(b'b')
-    prologue += compressor.flush()
-    filler = compressor.process(b'c')
-    filler += compressor.flush()
-    epilogue = compressor.finish()
-    return b''.join(
-        [prologue] + [filler] * (size // len(filler)) + [epilogue])
-
-
-def _thread_decompress(compressed, decompressor, barrier, results):
-    barrier.wait()
-    _ = decompressor.process(compressed)
+def _thread_decompress(compressed, decompressor, results):
+    try:
+        _ = decompressor.process(compressed)
+    finally:
+        # Don't keep the other threads waiting if process() didn't pause
+        compressed.paused.set()
     if decompressor.is_finished():
         results.put(1)
 
 
-def _thread_concurrent_process(decompressor, barrier, results):
-    barrier.wait()
-    time.sleep(.001)
+def _thread_concurrent_process(decompressor, paused, results):
+    paused.wait()
     try:
         _ = decompressor.process(b'')
     except brotlicffi.error:
         results.put(2)
 
 
-def _thread_concurrent_can_accept_more_data(decompressor, barrier, results):
-    barrier.wait()
-    time.sleep(.001)
+def _thread_concurrent_can_accept_more_data(decompressor, paused, results):
+    paused.wait()
     try:
         _ = decompressor.can_accept_more_data()
     except brotlicffi.error:
         results.put(3)
 
 
-def _thread_concurrent_is_finished(decompressor, barrier, results):
-    barrier.wait()
-    time.sleep(.001)
+def _thread_concurrent_is_finished(decompressor, paused, results):
+    paused.wait()
     try:
         _ = decompressor.is_finished()
     except brotlicffi.error:
@@ -161,37 +174,41 @@ def _thread_concurrent_is_finished(decompressor, barrier, results):
 
 
 def test_decompressor_concurrency():
-    compressed = make_decompress_input(16 * 1024 * 1024)
+    compressed = PausingInput(
+        brotlicffi.compress(make_compress_input(64 * 1024)))
     decompressor = brotlicffi.Decompressor()
     results = queue.Queue()
-    barrier = threading.Barrier(4)
     threads = []
     threads.append(
         threading.Thread(
             target=_thread_decompress,
-            args=(compressed, decompressor, barrier, results)
+            args=(compressed, decompressor, results)
         )
     )
     threads.append(
         threading.Thread(
             target=_thread_concurrent_process,
-            args=(decompressor, barrier, results)
+            args=(decompressor, compressed.paused, results)
         )
     )
     threads.append(
         threading.Thread(
             target=_thread_concurrent_can_accept_more_data,
-            args=(decompressor, barrier, results),
+            args=(decompressor, compressed.paused, results),
         )
     )
     threads.append(
         threading.Thread(
             target=_thread_concurrent_is_finished,
-            args=(decompressor, barrier, results)
+            args=(decompressor, compressed.paused, results)
         )
     )
     for thread in threads:
         thread.start()
-    for thread in threads:
+    # The first thread stays inside decompressor.process() until the others
+    # have made their calls.
+    for thread in threads[1:]:
         thread.join()
+    compressed.resume.set()
+    threads[0].join()
     assert sorted(list(results.queue)) == [1, 2, 3, 4]
