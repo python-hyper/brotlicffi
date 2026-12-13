@@ -17,7 +17,9 @@ jobs:
           tox -e lint
 
   test:
-    runs-on: ${{ matrix.os }}
+    # setup-python has no CPython 3.9 for Ubuntu 26.04, which ubuntu-latest
+    # now is, so that job runs on Ubuntu 24.04 but keeps its name.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && matrix.python-version[0] == '3.9' && 'ubuntu-24.04' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
