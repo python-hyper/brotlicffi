@@ -427,6 +427,8 @@ class Decompressor(object):
             calls to process (potentially with empty input) will continue to
             yield more data. Following process() calls must only be called
             with empty input until can_accept_more_data() returns True.
+           A zero limit with non-empty input raises ``brotlicffi.error``
+           without consuming the input. With empty input it returns ``b''``.
         :type output_buffer_limit: ``int`` or ``None``
         :returns: A bytestring containing the decompressed data.
         """
@@ -446,8 +448,13 @@ class Decompressor(object):
                 "'can_accept_more_data()' is False"
             )
 
-        # We should avoid operations on the `self._unconsumed_data` if no data
-        # is to be processed.
+        # Reject new input rather than silently discarding it.
+        if output_buffer_limit == 0 and data:
+            raise error(
+                "brotli: decoder process called with data when "
+                "output_buffer_limit is zero"
+            )
+
         if output_buffer_limit is not None and output_buffer_limit <= 0:
             return b''
 
