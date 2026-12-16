@@ -89,6 +89,32 @@ def test_decompressobj_with_output_buffer_limit(
         assert final_result == uncompressed_data
 
 
+@pytest.mark.parametrize('method', ['decompress', 'process'])
+def test_zero_output_limit_rejects_nonempty_input(method):
+    decoder = brotlicffi.Decompressor()
+    decode = getattr(decoder, method)
+    compressed = brotlicffi.compress(b'hello')
+    with pytest.raises(brotlicffi.error, match='output_buffer_limit is zero'):
+        decode(compressed, output_buffer_limit=0)
+
+    assert decoder.can_accept_more_data()
+    assert not decoder.is_finished()
+
+    # Retry the rejected input with a positive limit.
+    assert decode(compressed, output_buffer_limit=100) == b'hello'
+    assert decoder.is_finished()
+
+
+@pytest.mark.parametrize('method', ['decompress', 'process'])
+def test_zero_output_limit_with_empty_input(method):
+    decoder = brotlicffi.Decompressor()
+    decode = getattr(decoder, method)
+
+    assert decode(b'', output_buffer_limit=0) == b''
+    assert decoder.can_accept_more_data()
+    assert not decoder.is_finished()
+
+
 def test_high_expansion_prefix_without_output_buffer_limit():
     """
     A fully-consumed mid-stream chunk must not leave stale unconsumed
