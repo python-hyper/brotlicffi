@@ -201,6 +201,8 @@ ffi.cdef("""
        Works only with BrotliEncoderCompressStream workflow.
        Returns 1 if has more output (in internal buffer) and 0 otherwise. */
     BROTLI_BOOL BrotliEncoderHasMoreOutput(BrotliEncoderState* s);
+    const uint8_t* BrotliEncoderTakeOutput(BrotliEncoderState* state,
+                                           size_t* size);
 """)
 
 if __name__ == '__main__':
