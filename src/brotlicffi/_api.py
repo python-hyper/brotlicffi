@@ -290,24 +290,55 @@ class Compressor(object):
             input_buffer = ffi.new("uint8_t []", data)
             ptr_to_input_buffer = ffi.new("uint8_t **", input_buffer)
 
-            rc = lib.BrotliEncoderCompressStream(
-                self._encoder,
-                operation,
-                input_size,
-                ptr_to_input_buffer,
-                available_out,
-                ptr_to_output_buffer,
-                ffi.NULL
-            )
+            chunks = []
+            stalled = 0
+            # Allow even one input byte per step, plus buffered work.
+            for _ in range(len(data) + 65536):
+                before = input_size[0]
+                available_out[0] = original_output_size
+                ptr_to_output_buffer[0] = output_buffer
+                rc = lib.BrotliEncoderCompressStream(
+                    self._encoder, operation, input_size, ptr_to_input_buffer,
+                    available_out, ptr_to_output_buffer, ffi.NULL
+                )
+                if rc != lib.BROTLI_TRUE:
+                    raise error("Error encountered compressing data.")
+
+                written = original_output_size - available_out[0]
+                if written:
+                    chunks.append(ffi.buffer(output_buffer, written)[:])
+                taken = self._drain_output(chunks)
+                if not (input_size[0] or self._needs_retry(operation, taken)):
+                    break
+                consumed = before - input_size[0]
+                stalled = 0 if consumed or written or taken else stalled + 1
+                if stalled >= 3:
+                    raise error("Brotli encoder made no progress")
+            else:
+                raise error("Brotli encoder iteration limit exceeded")
+            assert not input_size[0]
+            return b''.join(chunks)
         finally:
             self.lock.release()
-        if rc != lib.BROTLI_TRUE:  # pragma: no cover
-            raise error("Error encountered compressing data.")
 
-        assert not input_size[0]
+    def _drain_output(self, chunks):
+        total = 0
+        for _ in range(65536):
+            if not lib.BrotliEncoderHasMoreOutput(self._encoder):
+                return total
+            size = ffi.new('size_t *', 0)
+            buf = lib.BrotliEncoderTakeOutput(self._encoder, size)
+            if not buf or not size[0]:
+                raise error("Brotli encoder returned no pending output")
+            # The next encoder call invalidates this pointer.
+            chunks.append(ffi.buffer(buf, size[0])[:])
+            total += size[0]
+        raise error("Brotli encoder output iteration limit exceeded")
 
-        size_of_output = original_output_size - available_out[0]
-        return ffi.buffer(output_buffer, size_of_output)[:]
+    def _needs_retry(self, operation, taken):
+        if operation == lib.BROTLI_OPERATION_FINISH:
+            return not lib.BrotliEncoderIsFinished(self._encoder)
+        return operation == lib.BROTLI_OPERATION_FLUSH and taken != 0
 
     def compress(self, data):
         """

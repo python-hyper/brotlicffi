@@ -5,12 +5,61 @@ test_simple_compression
 
 Tests for compression of single chunks.
 """
+import random
+from unittest.mock import Mock
+
 import brotlicffi
+from brotlicffi import _api
 
 import pytest
 
 from hypothesis import given, settings
 from hypothesis.strategies import binary, integers, sampled_from, one_of
+
+
+def test_encoder_backpressure():
+    rng = random.Random(20201216)
+    data = bytes(rng.getrandbits(8) for _ in range(2 * 1024 * 1024))
+    encoder = brotlicffi.Compressor(quality=11, lgwin=22)
+    step = 16384
+    chunks = [encoder.process(data[i:i + step])
+              for i in range(0, len(data), step)]
+    chunks.append(encoder.finish())
+    assert brotlicffi.decompress(b''.join(chunks)) == data
+
+
+@pytest.mark.parametrize('quality', [0, 1, 5, 11])
+def test_one_byte_encoder_output(monkeypatch, quality):
+    # Restrict the wrapper's output buffer, not the encoder's input.
+    monkeypatch.setattr(_api, 'math', Mock(ceil=lambda _: 1))
+    rng = random.Random(167)
+    data = bytes(rng.getrandbits(8) for _ in range(192 * 1024))
+    encoder = brotlicffi.Compressor(quality=quality, lgwin=16)
+    chunks = [encoder.process(data[:131072]), encoder.flush()]
+    decoder = brotlicffi.Decompressor()
+    assert decoder.decompress(b''.join(chunks)) == data[:131072]
+    chunks.extend([encoder.process(data[131072:]), encoder.finish()])
+    assert brotlicffi.decompress(b''.join(chunks)) == data
+
+
+@pytest.mark.parametrize('finish', [False, True])
+def test_encoder_stall(monkeypatch, finish):
+    encoder = brotlicffi.Compressor()
+    lib = Mock(wraps=_api.lib)
+    lib.BROTLI_TRUE = _api.lib.BROTLI_TRUE
+    lib.BROTLI_FALSE = _api.lib.BROTLI_FALSE
+    lib.BROTLI_OPERATION_FINISH = _api.lib.BROTLI_OPERATION_FINISH
+    lib.BROTLI_OPERATION_PROCESS = _api.lib.BROTLI_OPERATION_PROCESS
+    lib.BrotliEncoderCompressStream.return_value = lib.BROTLI_TRUE
+    lib.BrotliEncoderHasMoreOutput.return_value = False
+    lib.BrotliEncoderIsFinished.return_value = False
+    monkeypatch.setattr(_api, 'lib', lib)
+    with pytest.raises(brotlicffi.error, match='no progress'):
+        if finish:
+            encoder.finish()
+        else:
+            encoder.process(b'x')
+    assert lib.BrotliEncoderCompressStream.call_count == 3
 
 
 def test_roundtrip_compression_with_files(simple_compressed_file):
