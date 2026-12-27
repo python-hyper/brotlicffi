@@ -1,6 +1,12 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+- Added support for Python 3.15, with wheels for the free-threaded build.
+  The ``abi3`` wheels already installed on the regular build of 3.15.
+
 1.2.1.0 (2026-10-21)
 --------------------
 
