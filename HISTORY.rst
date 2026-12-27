@@ -1,6 +1,15 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+- Import the ``bdist_wheel`` command from setuptools 70.1 and later instead
+  of the ``wheel`` package, which no longer provides it. Building with
+  setuptools 84.2.1 warned that ``wheel`` "is no longer the canonical location
+  of the 'bdist_wheel' command", and the wheels would have silently lost their
+  ``abi3`` tag once it is removed.
+
 1.2.1.0 (2026-10-21)
 --------------------
 

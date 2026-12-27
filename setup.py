@@ -71,17 +71,21 @@ if USE_SHARED_BROTLI != "1":
 cmdclass = {'build_ext': BuildClibBeforeExt}
 if sys.version_info > (3,) and platform.python_implementation() == "CPython":
     try:
-        import wheel.bdist_wheel
+        # setuptools >= 70.1
+        from setuptools.command.bdist_wheel import bdist_wheel
     except ImportError:
-        pass
-    else:
-        # the limited API is only supported on GIL builds as of Python 3.14
-        if not bool(sysconfig.get_config_var("Py_GIL_DISABLED")):
-            class BDistWheel(wheel.bdist_wheel.bdist_wheel):
-                def finalize_options(self):
-                    self.py_limited_api = "cp3{}".format(sys.version_info[1])
-                    wheel.bdist_wheel.bdist_wheel.finalize_options(self)
-            cmdclass['bdist_wheel'] = BDistWheel
+        try:
+            from wheel.bdist_wheel import bdist_wheel
+        except ImportError:
+            bdist_wheel = None
+    # the limited API is only supported on GIL builds as of Python 3.14
+    gil_build = not bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+    if bdist_wheel is not None and gil_build:
+        class BDistWheel(bdist_wheel):
+            def finalize_options(self):
+                self.py_limited_api = "cp3{}".format(sys.version_info[1])
+                bdist_wheel.finalize_options(self)
+        cmdclass['bdist_wheel'] = BDistWheel
 
 setup(
     name="brotlicffi",
